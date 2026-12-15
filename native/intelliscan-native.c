@@ -1,4 +1,4 @@
-/* IntelliScan Hybrid native engine v2.0.0 🦞 — NFSW-style speed, IntelliScan brains.
+/* IntelliScan Hybrid native engine v2.1.0 🦞 — AVX-512 IFMA 8-lane + scalar fallback, NFSW-style speed, IntelliScan brains.
  *
  * Real secp256k1 segment scanner in C:
  *  - Segment = base, base+stride, base+2*stride, ... (IntelliCycle chooses
@@ -304,12 +304,378 @@ static void hash160_pubkey(const fe *x, int odd, uint8_t out[20]) {
     for (int j = 0; j < 4; j++) out[i*4+j] = (uint8_t)(o[i] >> (8*j));
 }
 
+
+/* ---------------- AVX-512 IFMA engine v2.1.0 🦞 ----------------
+ * 8 lanes in parallel, field elements in 5x52-bit limbs (one __m512i per
+ * limb, lane = independent candidate chain). Segment split: lane l scans
+ * base+l*stride, stepping by 8*stride, so the segment API, candidate set,
+ * equal all-77 rotation and hit index semantics are unchanged.
+ * Multiplication: _mm512_madd52lo/hi_epu64 convolution, fold high digits
+ * with 2^260 == 16*(2^32+977) (mod p). Invariant: limbs normalized <2^52,
+ * value < 2^257 (not necessarily canonical; canonicalized on extraction).
+ * Runtime CPUID (AVX512F+IFMA+OS zmm state) with scalar fallback;
+ * INTELLISCAN_NO_IFMA=1 forces scalar (fallback test).
+ * Keys exist only in process memory; output counts only, as before. */
+#include <cpuid.h>
+static int ifma_available(void) {
+  static int cached = -1;
+  if (cached >= 0) return cached;
+  cached = 0;
+  if (getenv("INTELLISCAN_NO_IFMA")) return cached;
+  unsigned int eax, ebx, ecx, edx;
+  if (!__get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx)) return cached;
+  if (!((ebx >> 16) & 1) || !((ebx >> 21) & 1)) return cached; /* F + IFMA */
+  if (!__get_cpuid(1, &eax, &ebx, &ecx, &edx)) return cached;
+  if (!((ecx >> 27) & 1)) return cached; /* OSXSAVE */
+  unsigned int xcr0_lo, xcr0_hi;
+  __asm__ volatile("xgetbv" : "=a"(xcr0_lo), "=d"(xcr0_hi) : "c"(0));
+  if ((xcr0_lo & 0xe6) != 0xe6) return cached; /* xmm/ymm/opmask/zmm state */
+  cached = 1;
+  return cached;
+}
+#if defined(__x86_64__)
+#include <immintrin.h>
+#define IFMA_TARGET __attribute__((target("avx512f,avx512ifma")))
+typedef struct { __m512i v[5]; } vfe;
+typedef struct { vfe x, y, z; } vjac;
+#define VMASK52 _mm512_set1_epi64((long long)0x000FFFFFFFFFFFFFULL)
+#define VMASK48 _mm512_set1_epi64((long long)0x0000FFFFFFFFFFFFULL)
+
+IFMA_TARGET static vfe vfe_normalize(vfe a) {
+  for (int i = 0; i < 4; i++) {
+    __m512i carry = _mm512_srli_epi64(a.v[i], 52);
+    a.v[i] = _mm512_and_si512(a.v[i], VMASK52);
+    a.v[i+1] = _mm512_add_epi64(a.v[i+1], carry);
+  }
+  return a;
+}
+IFMA_TARGET static vfe vfe_reduce(vfe a) {
+  for (int iter = 0; iter < 2; iter++) {
+    a = vfe_normalize(a);
+    __m512i e = _mm512_srli_epi64(a.v[4], 48);
+    if (!_mm512_cmpneq_epi64_mask(e, _mm512_setzero_si512())) break;
+    a.v[4] = _mm512_and_si512(a.v[4], VMASK48);
+    /* a += e * (2^32+977); e small, product fits low 52 bits */
+    a.v[0] = _mm512_add_epi64(a.v[0],
+        _mm512_madd52lo_epu64(_mm512_setzero_si512(), e,
+                              _mm512_set1_epi64((long long)FE_C)));
+  }
+  return vfe_normalize(a);
+}
+IFMA_TARGET static vfe vfe_add(const vfe *a, const vfe *b) {
+  vfe r;
+  for (int i = 0; i < 5; i++) r.v[i] = _mm512_add_epi64(a->v[i], b->v[i]);
+  return vfe_reduce(r);
+}
+IFMA_TARGET static vfe vfe_sub(const vfe *a, const vfe *b) {
+  static const uint64_t two_p[5] = {0xFFFFDFFFFF85EULL, 0xFFFFFFFFFFFFFULL,
+    0xFFFFFFFFFFFFFULL, 0xFFFFFFFFFFFFFULL, 0x1FFFFFFFFFFFFULL};
+  vfe r;
+  for (int i = 0; i < 5; i++)
+    r.v[i] = _mm512_sub_epi64(_mm512_add_epi64(a->v[i],
+        _mm512_set1_epi64((long long)two_p[i])), b->v[i]);
+  for (int i = 0; i < 4; i++) { /* signed carry normalize */
+    __m512i carry = _mm512_srai_epi64(r.v[i], 52);
+    r.v[i] = _mm512_and_si512(r.v[i], VMASK52);
+    r.v[i+1] = _mm512_add_epi64(r.v[i+1], carry);
+  }
+  return vfe_reduce(r);
+}
+IFMA_TARGET static vfe vfe_mul(const vfe *a, const vfe *b) {
+  __m512i lo[9], hi[9], d[10];
+  for (int i = 0; i < 9; i++) lo[i] = hi[i] = _mm512_setzero_si512();
+  for (int i = 0; i < 5; i++)
+    for (int j = 0; j < 5; j++) {
+      lo[i+j] = _mm512_madd52lo_epu64(lo[i+j], a->v[i], b->v[j]);
+      hi[i+j] = _mm512_madd52hi_epu64(hi[i+j], a->v[i], b->v[j]);
+    }
+  __m512i carry = _mm512_setzero_si512();
+  for (int k = 0; k < 9; k++) {
+    __m512i total = _mm512_add_epi64(lo[k], carry);
+    d[k] = _mm512_and_si512(total, VMASK52);
+    carry = _mm512_add_epi64(hi[k], _mm512_srli_epi64(total, 52));
+  }
+  d[9] = carry;
+  const __m512i fold = _mm512_set1_epi64((long long)0x1000003D10ULL); /* 16c */
+  for (int pass = 0; pass < 4; pass++) {
+    for (int k = 0; k < 9; k++) { /* normalize digits */
+      __m512i c = _mm512_srli_epi64(d[k], 52);
+      d[k] = _mm512_and_si512(d[k], VMASK52);
+      d[k+1] = _mm512_add_epi64(d[k+1], c);
+    }
+    __mmask8 any = 0;
+    for (int k = 5; k < 10; k++)
+      any |= _mm512_cmpneq_epi64_mask(d[k], _mm512_setzero_si512());
+    if (!any) break;
+    for (int k = 9; k >= 5; k--) { /* 2^(52k) == 2^(52(k-5)) * 16c (mod p) */
+      __m512i flo = _mm512_madd52lo_epu64(_mm512_setzero_si512(), d[k], fold);
+      __m512i fhi = _mm512_madd52hi_epu64(_mm512_setzero_si512(), d[k], fold);
+      d[k-5] = _mm512_add_epi64(d[k-5], flo);
+      d[k-4] = _mm512_add_epi64(d[k-4], fhi);
+      d[k] = _mm512_setzero_si512();
+    }
+  }
+  vfe r;
+  for (int i = 0; i < 5; i++) r.v[i] = d[i];
+  return vfe_reduce(r);
+}
+IFMA_TARGET static vfe vfe_sqr(const vfe *a) { return vfe_mul(a, a); }
+IFMA_TARGET static vfe vfe_shl(const vfe *a, int n) {
+  vfe r;
+  for (int i = 0; i < 5; i++) r.v[i] = _mm512_slli_epi64(a->v[i], n);
+  return vfe_reduce(r);
+}
+IFMA_TARGET static vfe vfe_mul2(const vfe *a) { return vfe_shl(a, 1); }
+IFMA_TARGET static vfe vfe_mul3(const vfe *a) { vfe d = vfe_shl(a, 1); return vfe_add(&d, a); }
+IFMA_TARGET static vfe vfe_mul4(const vfe *a) { return vfe_shl(a, 2); }
+IFMA_TARGET static vfe vfe_mul8(const vfe *a) { return vfe_shl(a, 3); }
+IFMA_TARGET static vfe vfe_one(void) {
+  vfe r; r.v[0] = _mm512_set1_epi64(1);
+  for (int i = 1; i < 5; i++) r.v[i] = _mm512_setzero_si512();
+  return r;
+}
+IFMA_TARGET static vfe vfe_inv(const vfe *a) { /* Fermat a^(p-2), per batch */
+  static const uint64_t e[4] = {0xFFFFFFFEFFFFFC2DULL, 0xFFFFFFFFFFFFFFFFULL,
+                                0xFFFFFFFFFFFFFFFFULL, 0xFFFFFFFFFFFFFFFFULL};
+  vfe r = vfe_one();
+  for (int i = 255; i >= 0; i--) {
+    r = vfe_sqr(&r);
+    if ((e[i >> 6] >> (i & 63)) & 1) r = vfe_mul(&r, a);
+  }
+  return r;
+}
+IFMA_TARGET static __mmask8 vfe_zero_mask(const vfe *a) {
+  static const uint64_t p52[5] = {0xFFFFEFFFFFC2FULL, 0xFFFFFFFFFFFFFULL,
+    0xFFFFFFFFFFFFFULL, 0xFFFFFFFFFFFFFULL, 0xFFFFFFFFFFFFULL};
+  static const uint64_t tp52[5] = {0xFFFFDFFFFF85EULL, 0xFFFFFFFFFFFFFULL,
+    0xFFFFFFFFFFFFFULL, 0xFFFFFFFFFFFFFULL, 0x1FFFFFFFFFFFFULL};
+  __mmask8 m0 = 0xFF, mp = 0xFF, mt = 0xFF;
+  for (int i = 0; i < 5; i++) {
+    m0 &= _mm512_cmpeq_epi64_mask(a->v[i], _mm512_setzero_si512());
+    mp &= _mm512_cmpeq_epi64_mask(a->v[i], _mm512_set1_epi64((long long)p52[i]));
+    mt &= _mm512_cmpeq_epi64_mask(a->v[i], _mm512_set1_epi64((long long)tp52[i]));
+  }
+  return m0 | mp | mt;
+}
+IFMA_TARGET static vjac vjac_double(const vjac *p) {
+  vfe A = vfe_sqr(&p->x), B = vfe_sqr(&p->y), Cc = vfe_sqr(&B);
+  vfe xb = vfe_add(&p->x, &B), xbs = vfe_sqr(&xb);
+  vfe d0 = vfe_sub(&xbs, &A); d0 = vfe_sub(&d0, &Cc);
+  vfe D = vfe_mul2(&d0);
+  vfe E = vfe_mul3(&A), F = vfe_sqr(&E);
+  vfe d2 = vfe_mul2(&D);
+  vfe x = vfe_sub(&F, &d2);
+  vfe dmx = vfe_sub(&D, &x), em = vfe_mul(&E, &dmx);
+  vfe c8 = vfe_mul8(&Cc);
+  vfe y = vfe_sub(&em, &c8);
+  vfe yz = vfe_mul(&p->y, &p->z);
+  vfe z = vfe_mul2(&yz);
+  vjac r = {x, y, z};
+  return r;
+}
+/* Mixed addition P += (qx,qy). *exc lanes need scalar fallback (h==0 or
+ * P infinite); caller recomputes those steps scalarly. */
+IFMA_TARGET static vjac vjac_add_affine(const vjac *p, const vfe *qx,
+                                        const vfe *qy, __mmask8 *exc) {
+  vfe z1z1 = vfe_sqr(&p->z);
+  vfe u2 = vfe_mul(qx, &z1z1);
+  vfe zz = vfe_mul(&p->z, &z1z1);
+  vfe s2 = vfe_mul(qy, &zz);
+  vfe h = vfe_sub(&u2, &p->x);
+  *exc = vfe_zero_mask(&h) | vfe_zero_mask(&p->z);
+  vfe hh = vfe_sqr(&h), i = vfe_mul4(&hh), j = vfe_mul(&h, &i);
+  vfe sd = vfe_sub(&s2, &p->y), rr = vfe_mul2(&sd);
+  vfe v = vfe_mul(&p->x, &i);
+  vfe rs = vfe_sqr(&rr), v2 = vfe_mul2(&v);
+  vfe x0 = vfe_sub(&rs, &j), x = vfe_sub(&x0, &v2);
+  vfe vmx = vfe_sub(&v, &x), rm = vfe_mul(&rr, &vmx);
+  vfe yj = vfe_mul(&p->y, &j), yj2 = vfe_mul2(&yj);
+  vfe y = vfe_sub(&rm, &yj2);
+  vfe pzh = vfe_add(&p->z, &h), pzs = vfe_sqr(&pzh);
+  vfe z0 = vfe_sub(&pzs, &z1z1), z = vfe_sub(&z0, &hh);
+  vjac r = {x, y, z};
+  return r;
+}
+/* scalar fe (4x64) <-> 5x52 limb conversion, per lane */
+static void fe_to_limbs52(const fe *a, uint64_t out[5]) {
+  for (int i = 0; i < 5; i++) {
+    int bit = 52 * i, limb = bit >> 6, off = bit & 63;
+    __uint128_t v = a->v[limb] >> off;
+    if (off && limb + 1 < 4) v |= (__uint128_t)a->v[limb+1] << (64 - off);
+    out[i] = (uint64_t)v & 0x000FFFFFFFFFFFFFULL;
+  }
+}
+static fe limbs52_to_fe(const uint64_t in[5]) {
+  uint64_t v[4] = {0, 0, 0, 0};
+  for (int i = 0; i < 5; i++) {
+    int bit = 52 * i, limb = bit >> 6, off = bit & 63;
+    __uint128_t x = (__uint128_t)in[i] << off;
+    __uint128_t carry = x >> 64;
+    __uint128_t s = (__uint128_t)v[limb] + (uint64_t)x;
+    v[limb] = (uint64_t)s; carry += s >> 64;
+    for (int k = limb + 1; carry && k < 4; k++) {
+      s = (__uint128_t)v[k] + (uint64_t)carry;
+      v[k] = (uint64_t)s; carry = (carry >> 64) + (s >> 64);
+    }
+  }
+  fe r; memcpy(r.v, v, sizeof(v));
+  while (fe_ge_p(r.v)) sub_p(r.v);
+  return r;
+}
+IFMA_TARGET static void vfe_store(const vfe *a, uint64_t tmp[5][8]) {
+  for (int i = 0; i < 5; i++) _mm512_storeu_si512(tmp[i], a->v[i]);
+}
+IFMA_TARGET static vfe vfe_load(const uint64_t tmp[5][8]) {
+  vfe r;
+  for (int i = 0; i < 5; i++) r.v[i] = _mm512_loadu_si512(tmp[i]);
+  return r;
+}
+IFMA_TARGET static vfe vfe_broadcast_fe(const fe *a) {
+  uint64_t limbs[5]; fe_to_limbs52(a, limbs);
+  vfe r;
+  for (int i = 0; i < 5; i++) r.v[i] = _mm512_set1_epi64((long long)limbs[i]);
+  return r;
+}
+static void add_scalar_256(uint64_t r[4], const uint64_t a[4], const uint64_t b[4]) {
+  __uint128_t carry = 0;
+  for (int i = 0; i < 4; i++) {
+    __uint128_t s = (__uint128_t)a[i] + b[i] + carry;
+    r[i] = (uint64_t)s; carry = s >> 64;
+  }
+}
+#define IFMA_GROUPS 512 /* 512 groups x 8 lanes = 4096 keys per batch */
+static vfe ifma_bx[IFMA_GROUPS], ifma_by[IFMA_GROUPS],
+           ifma_bz[IFMA_GROUPS], ifma_bpre[IFMA_GROUPS];
+IFMA_TARGET static int64_t scan_segment_ifma(const uint8_t target[20],
+    const uint64_t base[4], const uint64_t stride[4], uint64_t length,
+    uint64_t *scanned_out) {
+  /* lane l starts at base + l*stride; step point S8 = (8*stride)*G */
+  uint64_t stride8[4] = {0, 0, 0, 0};
+  for (int i = 0; i < 8; i++) add_scalar_256(stride8, stride8, stride);
+  jac sp = scalar_mult_g(stride8);
+  aff s8 = to_affine(&sp);
+  vfe qx = vfe_broadcast_fe(&s8.x), qy = vfe_broadcast_fe(&s8.y);
+  uint64_t tx[5][8], ty[5][8], tz[5][8];
+  uint64_t k[4]; memcpy(k, base, sizeof(k));
+  for (int l = 0; l < 8; l++) {
+    jac p = scalar_mult_g(k);
+    uint64_t limbs[5];
+    fe_to_limbs52(&p.x, limbs); for (int i = 0; i < 5; i++) tx[i][l] = limbs[i];
+    fe_to_limbs52(&p.y, limbs); for (int i = 0; i < 5; i++) ty[i][l] = limbs[i];
+    fe_to_limbs52(&p.z, limbs); for (int i = 0; i < 5; i++) tz[i][l] = limbs[i];
+    add_scalar_256(k, k, stride);
+  }
+  vjac p = {vfe_load(tx), vfe_load(ty), vfe_load(tz)};
+  uint64_t done = 0;
+  while (done < length) {
+    uint64_t remain = length - done;
+    uint64_t groups = (remain + 7) / 8;
+    if (groups > IFMA_GROUPS) groups = IFMA_GROUPS;
+    for (uint64_t g = 0; g < groups; g++) {
+      ifma_bx[g] = p.x; ifma_by[g] = p.y; ifma_bz[g] = p.z;
+      if (done + (g + 1) * 8 < length || g + 1 < groups) {
+        __mmask8 exc;
+        vjac np = vjac_add_affine(&p, &qx, &qy, &exc);
+        if (exc) { /* exceptional lane(s): recompute this step scalarly */
+          uint64_t sx[5][8], sy[5][8], sz[5][8];
+          vfe_store(&p.x, sx); vfe_store(&p.y, sy); vfe_store(&p.z, sz);
+          for (int l = 0; l < 8; l++) {
+            uint64_t lx[5], ly[5], lz[5];
+            for (int i = 0; i < 5; i++) { lx[i]=sx[i][l]; ly[i]=sy[i][l]; lz[i]=sz[i][l]; }
+            jac jp = {limbs52_to_fe(lx), limbs52_to_fe(ly), limbs52_to_fe(lz), 0};
+            if (fe_is_zero(&jp.z)) jp.inf = 1;
+            jac nj = jac_add_affine(&jp, &s8);
+            uint64_t limbs[5];
+            fe_to_limbs52(&nj.x, limbs); for (int i = 0; i < 5; i++) sx[i][l] = limbs[i];
+            fe_to_limbs52(&nj.y, limbs); for (int i = 0; i < 5; i++) sy[i][l] = limbs[i];
+            fe_to_limbs52(&nj.z, limbs); for (int i = 0; i < 5; i++) sz[i][l] = limbs[i];
+          }
+          np.x = vfe_load(sx); np.y = vfe_load(sy); np.z = vfe_load(sz);
+        }
+        p = np;
+      }
+    }
+    vfe acc = vfe_one();
+    for (uint64_t g = 0; g < groups; g++) {
+      acc = vfe_mul(&acc, &ifma_bz[g]); ifma_bpre[g] = acc;
+    }
+    vfe inv_acc = vfe_inv(&acc);
+    int64_t hit = -1;
+    for (int64_t g = (int64_t)groups - 1; g >= 0; g--) {
+      vfe zi = (g == 0) ? inv_acc : vfe_mul(&inv_acc, &ifma_bpre[g-1]);
+      inv_acc = vfe_mul(&inv_acc, &ifma_bz[g]);
+      vfe zi2 = vfe_sqr(&zi), zi3 = vfe_mul(&zi2, &zi);
+      vfe x = vfe_mul(&ifma_bx[g], &zi2);
+      vfe y = vfe_mul(&ifma_by[g], &zi3);
+      uint64_t lx[5][8], ly[5][8];
+      vfe_store(&x, lx); vfe_store(&y, ly);
+      for (int l = 0; l < 8; l++) {
+        uint64_t idx = done + (uint64_t)g * 8 + (uint64_t)l;
+        if (idx >= length) continue;
+        uint64_t limbs[5];
+        for (int i = 0; i < 5; i++) limbs[i] = lx[i][l];
+        fe fx = limbs52_to_fe(limbs);
+        uint8_t h160[20];
+        hash160_pubkey(&fx, (int)(ly[0][l] & 1), h160);
+        if (memcmp(h160, target, 20) == 0 &&
+            (hit < 0 || (int64_t)idx < hit)) hit = (int64_t)idx;
+      }
+    }
+    done += groups * 8;
+    if (hit >= 0) { *scanned_out = (uint64_t)hit + 1; return hit; }
+    if (done > length) done = length;
+  }
+  *scanned_out = length;
+  return -1;
+}
+/* HASH160V: 8 test keys through the IFMA vector scalar-multiplication path */
+IFMA_TARGET static void hash160v_ifma(const uint64_t keys[8][4], uint8_t out[8][20]) {
+  vfe one = vfe_one(), zero;
+  for (int i = 0; i < 5; i++) zero.v[i] = _mm512_setzero_si512();
+  vjac r = {one, one, zero}; /* infinity (1,1,0) */
+  vfe gx = vfe_broadcast_fe(&G_POINT.x), gy = vfe_broadcast_fe(&G_POINT.y);
+  for (int bit = 255; bit >= 0; bit--) {
+    r = vjac_double(&r);
+    __mmask8 exc;
+    vjac added = vjac_add_affine(&r, &gx, &gy, &exc);
+    __mmask8 inf = vfe_zero_mask(&r.z);
+    if (inf) { /* lanes at infinity take G directly */
+      for (int i = 0; i < 5; i++) {
+        added.x.v[i] = _mm512_mask_blend_epi64(inf, added.x.v[i], gx.v[i]);
+        added.y.v[i] = _mm512_mask_blend_epi64(inf, added.y.v[i], gy.v[i]);
+        added.z.v[i] = _mm512_mask_blend_epi64(inf, added.z.v[i], one.v[i]);
+      }
+    }
+    __mmask8 m = 0;
+    for (int l = 0; l < 8; l++)
+      if ((keys[l][bit >> 6] >> (bit & 63)) & 1) m |= (__mmask8)(1u << l);
+    if (m) {
+      for (int i = 0; i < 5; i++) {
+        r.x.v[i] = _mm512_mask_blend_epi64(m, r.x.v[i], added.x.v[i]);
+        r.y.v[i] = _mm512_mask_blend_epi64(m, r.y.v[i], added.y.v[i]);
+        r.z.v[i] = _mm512_mask_blend_epi64(m, r.z.v[i], added.z.v[i]);
+      }
+    }
+  }
+  vfe zi = vfe_inv(&r.z), zi2 = vfe_sqr(&zi), zi3 = vfe_mul(&zi2, &zi);
+  vfe x = vfe_mul(&r.x, &zi2), y = vfe_mul(&r.y, &zi3);
+  uint64_t lx[5][8], ly[5][8];
+  vfe_store(&x, lx); vfe_store(&y, ly);
+  for (int l = 0; l < 8; l++) {
+    uint64_t limbs[5];
+    for (int i = 0; i < 5; i++) limbs[i] = lx[i][l];
+    fe fx = limbs52_to_fe(limbs);
+    hash160_pubkey(&fx, (int)(ly[0][l] & 1), out[l]);
+  }
+}
+#endif /* __x86_64__ */
+
 /* ---------------- segment scanning ---------------- */
 static fe batch_x[BATCH], batch_y[BATCH], batch_z[BATCH], batch_pre[BATCH];
 
 /* Returns hit index within segment, or -1. scanned_out = keys tested
  * (hit position + 1 on a hit, else full length). */
-static int64_t scan_segment(const uint8_t target[20], const uint64_t base[4],
+static int64_t scan_segment_scalar(const uint8_t target[20], const uint64_t base[4],
                             const uint64_t stride[4], uint64_t length,
                             uint64_t *scanned_out) {
   jac p = scalar_mult_g(base);
@@ -342,6 +708,17 @@ static int64_t scan_segment(const uint8_t target[20], const uint64_t base[4],
   }
   *scanned_out = length;
   return -1;
+}
+
+
+static int64_t scan_segment(const uint8_t target[20], const uint64_t base[4],
+                            const uint64_t stride[4], uint64_t length,
+                            uint64_t *scanned_out) {
+#if defined(__x86_64__)
+  if (length >= 8 && ifma_available())
+    return scan_segment_ifma(target, base, stride, length, scanned_out);
+#endif
+  return scan_segment_scalar(target, base, stride, length, scanned_out);
 }
 
 /* ---------------- protocol helpers ---------------- */
@@ -387,7 +764,8 @@ int main(void) {
     if (sscanf(line, "%15s", cmd) != 1) continue;
     if (strcmp(cmd, "QUIT") == 0) break;
     if (strcmp(cmd, "PING") == 0) {
-      printf("PONG intelliscan-native 2.0.0\n");
+      printf("PONG intelliscan-native 2.1.0 engine=%s\n",
+               ifma_available() ? "ifma" : "scalar");
     } else if (strcmp(cmd, "HASH160") == 0) {
       char priv[80] = {0};
       uint64_t k[4];
@@ -401,6 +779,28 @@ int main(void) {
       printf("HASH160 ");
       for (int i = 0; i < 20; i++) printf("%02x", h[i]);
       printf("\n");
+    } else if (strcmp(cmd, "HASH160V") == 0) {
+#if defined(__x86_64__)
+      char ks[8][80] = {{0}}; uint64_t keys[8][4]; int okv = 1;
+      char *save = NULL, *tok = strtok_r(line, " \t\r\n", &save);
+      for (int l = 0; l < 8; l++) {
+        tok = strtok_r(NULL, " \t\r\n", &save);
+        if (!tok || strlen(tok) >= 80) { okv = 0; break; }
+        strcpy(ks[l], tok);
+        if (parse_scalar(ks[l], keys[l]) != 0) okv = 0;
+      }
+      if (!okv || !ifma_available()) { printf("ERR bad-hash160v-args\n"); continue; }
+      uint8_t outv[8][20];
+      hash160v_ifma(keys, outv);
+      printf("HASH160V");
+      for (int l = 0; l < 8; l++) {
+        printf(" ");
+        for (int i = 0; i < 20; i++) printf("%02x", outv[l][i]);
+      }
+      printf("\n");
+#else
+      printf("ERR hash160v-unavailable\n");
+#endif
     } else if (strcmp(cmd, "SEG") == 0) {
       long bits = 0; char target_s[48] = {0}, base_s[80] = {0}, stride_s[80] = {0};
       unsigned long long length = 0;
