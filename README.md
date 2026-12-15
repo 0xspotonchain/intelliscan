@@ -138,7 +138,7 @@ odd-length tail, no false positive on 262,144 segment, scalar fallback
 equal (every puzzle exactly 4,096 scanned in test cycle).
 
 ## Credits
-- Built with [Muse](https://muse.ai) — deco.muse
+- Built with [Muse](https://muse.ai) · Muse invite code **3TPA8I** (enter in Muse Settings > Redeem referral code) — deco.muse
 - deco / SpotOnChain 🦞
 - Concept lineage + team credits: zync, dra69on, aoxy, agnarez, 0xindy, 0xfinu,
   claude.ai research (imported memory, 2026-12-15)
