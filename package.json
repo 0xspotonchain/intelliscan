@@ -1,14 +1,17 @@
 {
-  "description": "IntelliScan v1.3.0 \ud83e\udd9e real modular Bitcoin puzzle scanner \u2014 all 77 puzzles equally + encrypted hit export + Node VM runner (deco + deco.muse)",
+  "description": "IntelliScan v2.0.0 \ud83e\udd9e hybrid Bitcoin puzzle scanner \u2014 IntelliScan brains + native C speed, all 77 puzzles equally, encrypted hit export (deco + deco.muse)",
   "name": "intelliscan",
   "private": true,
   "scripts": {
     "serve": "python3 -m http.server 8765",
     "test": "node test/run-tests.mjs",
     "benchmark": "node test/benchmark.mjs 10",
-    "vm": "node node/run.mjs --mode equal --threads 1",
-    "vm:60s": "node node/run.mjs --mode equal --threads 1 --seconds 60"
+    "vm": "node native/orchestrator.mjs --threads 1",
+    "vm:60s": "node native/orchestrator.mjs --threads 1 --seconds 60",
+    "test:hybrid": "node native/test-hybrid.mjs",
+    "build:native": "make -C native",
+    "vm:js": "node node/run.mjs --mode equal --threads 1"
   },
   "type": "module",
-  "version": "1.3.0"
+  "version": "2.0.0"
 }

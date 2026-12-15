@@ -1,9 +1,17 @@
-# 🦞 IntelliScan v1.3.0 — real Bitcoin puzzle scanner, all 77 puzzles equally
+# 🦞 IntelliScan v2.0.0 — hybrid Bitcoin puzzle scanner, all 77 puzzles equally
 
 Fresh modular Bitcoin puzzle scanner — built new by **deco (SpotOnChain) + deco.muse**.
-Not a BPHKS clone, not single-file HTML. **v1.1.0 is a real scanner, not a demo:**
+Not a BPHKS clone, not single-file HTML. **Real scanner, not a demo:**
 every candidate key is genuinely derived on secp256k1 and checked against the target
-puzzle's hash160. **v1.3.0 targets ALL 77 unsolved puzzles EQUALLY** — deco's rule:
+puzzle's hash160. **v2.0.0 HYBRID (deco: "What if we combine both?"): IntelliScan
+brains + native C speed** — JS orchestrator (IntelliCycle + equal rotation) drives a
+native engine (`native/`, Jacobian incremental addition, Montgomery batch inversion
+1024/batch, SHA-NI SHA-256 + RIPEMD-160), measured **189,996 keys/s/thread under
+heavy VM load = 7.2× the JS engine** (~265k lighter load; NFSW reference ~680k/thread).
+Hybrid is now THE VM runner (deco approved swap 2026-12-15). **Sandbox VM only
+(deco rule): the hybrid native VM runner is the primary/only runtime — do NOT run
+this scanner on phone, device, or cloud browser. Browser UI/JS engine in this repo
+are source/docs/reference only.** **Targets ALL 77 unsolved puzzles EQUALLY** — deco's rule:
 "No weighted — make it equally." Round-robin through puzzles 71–160, exactly one
 full 262,144-key segment per puzzle per cycle (20,185,088 keys/cycle), repeat.
 No weighting by bits or prize; equal mode advances only when a segment finishes,
@@ -11,7 +19,7 @@ so keys scanned per puzzle per completed cycle are exactly equal. IntelliCycle
 strategy rotation happens inside each segment. Single-puzzle mode still available.
 
 ## ⚠️ Honest odds / DYOR
-Puzzle 71's range holds 2^70 keys. Measured speed (below) is ~38,500 keys/s per thread —
+Puzzle 71's range holds 2^70 keys. Measured hybrid speed is ~190,000 keys/s per thread under load —
 real, but a hit remains astronomically unlikely. Lottery ticket, know the odds, never
 spend real money on it, DYOR.
 Private keys are **never** shown, logged, posted, or stored plaintext: UI/logs show
@@ -39,12 +47,14 @@ passphrase; wrong passphrase fails GCM authentication. Lose the passphrase = los
    per-worker + total keys/s, scanned count, elapsed, current puzzle/strategy.
    INTELLISCAN_DB persists counts/settings only — never keys.
 
-## Benchmark (honest, JS BigInt — no WASM claim)
-`node test/benchmark.mjs 10` on the VM (Node v24, single thread, puzzle 71 target):
-**385,024 keys in 10.00 s = 38,502 keys/s**. A phone browser will differ per core;
-total scales with worker count. For scale, the VM's native NFSW scanner does
-~1.36 Mkeys/s — JS BigInt is the limit here. **Roadmap v1.4:** WASM field arithmetic
-(clang/wasm-ld) behind the same segment/batch design, target 5–20×.
+## Benchmark (honest)
+Hybrid native, 1 thread, VM 4 vCPU AMD EPYC, NFSW + JS runner also running
+(loadavg ~6.8): **3,932,160 keys / 20 s = 189,996 keys/s** vs JS BigInt 26,342 keys/s
+same load (**7.2×**); lighter-load references: native ~265,000 keys/s single segment,
+JS **38,502 keys/s** (`node test/benchmark.mjs 10`, 385,024 keys/10 s). NFSW reference
+~1.36 Mkeys/s total 2 threads (~680k/thread) — hybrid still ~3.6× slower per thread,
+no fake claims. `node native/orchestrator.mjs --benchmark --seconds 20 --threads 1`.
+Further speed path: 5×52-bit limbs / AVX-512 IFMA, re-verified vs JS reference.
 
 ## Architecture (modular, sub-1MB)
 ```
@@ -70,27 +80,33 @@ node/worker-thread.mjs  Node scanner thread (same engine)
 node/ensure-intelliscan.sh  guard: revive if dead, NEVER restart after HIT, 1 thread
 test/run-tests.mjs  Node test runner + XSS guard + encrypted-export tests
 test/benchmark.mjs  worker-equivalent benchmark (puzzle 71, counts only)
+native/intelliscan-native.c  Hybrid native C engine v2.0.0 (secp256k1 + hash160)
+native/orchestrator.mjs     Hybrid brains: IntelliCycle + equal rotation, status
+native/test-hybrid.mjs      17 hybrid tests (native==JS, synthetic finds, equal)
+native/Makefile             make -C native (clang -O3 -march=native; SCALAR=1 portable)
+native/ensure-hybrid.sh     guard: revive hybrid, NEVER restart after HIT
+native/README.md            hybrid architecture/security/benchmark detail
 ```
 
-## Run it
-1. `cd intelliscan`
-2. `python3 -m http.server 8765` (module workers need http, not file://)
-3. Open `http://localhost:8765` on phone or desktop
-4. Tap **Run self-tests** — expect ALL PASS (includes synthetic-find proof)
-5. Pick **All 77 equal** (default) or a single puzzle, tap **Start** — equal mode
-   shows current puzzle, cycle, and per-puzzle scanned counts — watch per-worker keys/s, scanned, strategy rotation;
-   **Pause/Resume/Stop** anytime. Keep the tab foregrounded; phones throttle workers.
+## Browser UI — source/docs only (do not run scanner there)
+Per deco's sandbox-VM-only rule, do **not** run this scanner on phone, device, or
+cloud browser. `index.html` + `js/` are kept as source, reference engine, and
+self-test documentation only. The only runtime is the hybrid native VM runner below.
 
-## Run on VM (Node, non-stop)
-1. `node node/run.mjs --mode equal --threads 1` — all 77 puzzles equally
-   (1 thread so NFSW keeps its CPU; `--puzzle N` for single-puzzle legacy mode;
-   `--seconds 60` for a timed run, `--threads 2` max)
-2. Logs/status (counts only, never keys): `logs/intelliscan.log`, `logs/status.json`
-   — status.json shows mode, current puzzle, cycle/completedCycles, per-puzzle
-   scanned + segments, total scanned, keys/s
-3. Guard: `node/ensure-intelliscan.sh` revives a dead runner, caps logs, and
-   **never restarts after a hit** (`logs/HIT-puzzle<N>.json` marker stops it forever)
-4. Hit handling: runner stops and writes `logs/HIT-puzzle<N>.json` mode 0600.
+## Run on VM (hybrid native, non-stop) — v2.0.0 live
+1. `make -C native` — build native engine (rebuild per machine, `-march=native`;
+   `make -C native SCALAR=1` if no libcrypto headers)
+2. `node native/orchestrator.mjs --threads 1` — all 77 puzzles equally, native speed
+   (1 thread so NFSW keeps its CPU; `--benchmark --seconds 20` for speed check;
+   legacy JS: `node node/run.mjs --mode equal --threads 1`)
+3. Logs/status (counts only, never keys): `logs/hybrid.log`,
+   `logs/hybrid-status.json` — mode, current puzzle, cycle/completedCycles,
+   per-puzzle scanned + segments, total scanned, keys/s
+4. Guard: `native/ensure-hybrid.sh` + 15-min watchdog cron revive a dead runner,
+   cap logs, rebuild binary if missing, and **never restart after a hit**
+   (`logs/HIT-puzzle<N>.json` marker stops it forever). Old
+   `node/ensure-intelliscan.sh` now delegates to the hybrid guard.
+5. Hit handling: runner stops and writes `logs/HIT-puzzle<N>.json` mode 0600.
    Set env `INTELLISCAN_HIT_PASSPHRASE` before starting for the encrypted envelope;
    without it, the file holds puzzle-number alert + segment rebuild info (0600, private).
 
@@ -105,6 +121,10 @@ strategies, worker seed partitioning, **equal rotation** (full cycle visits all 
 exactly once in order, exactly equal segments/keys per puzzle over 2 cycles, same
 segment length + in-range for every puzzle), no-innerHTML guard.
 `node test/benchmark.mjs 10` — real keys/s on puzzle 71 (counts only, no keys printed).
+`node native/test-hybrid.mjs` — **17 hybrid checks**: PING, native hash160 == JS reference
+(6 keys), synthetic finds incl. batch boundaries 1023/1024/2047, no false positive on
+262,144 segment, bad-args rejected, orchestrator all-77 equal (every puzzle exactly
+4,096 scanned in test cycle).
 
 ## Credits
 - Built with [Muse](https://muse.ai) — deco.muse
@@ -114,6 +134,9 @@ segment length + in-range for every puzzle), no-innerHTML guard.
 - Puzzle target data: VM NFSW scanner targets list
 
 ## Changelog
+v2.0.0 — HYBRID live: native C engine + JS orchestrator brains, 189,996 keys/s/thread
+under load (7.2× JS), all 77 puzzles equally, guard + 15-min watchdog, deco approved
+swap JS → hybrid on VM, NFSW untouched, 17 hybrid + 29 JS tests PASS
 v1.3.0 — All 77 equal: every unsolved puzzle 71–160 gets exactly one full
 262,144-key segment per cycle, round-robin, NO weighting (browser "All 77 equal"
 option + Node VM runner `--mode equal`, status current puzzle/cycle/per-puzzle
