@@ -1,5 +1,5 @@
 {
-  "description": "IntelliScan v2.0.0 \ud83e\udd9e hybrid Bitcoin puzzle scanner \u2014 IntelliScan brains + native C speed, all 77 puzzles equally, encrypted hit export (deco + deco.muse)",
+  "description": "IntelliScan v2.1.0 \ud83e\udd9e hybrid Bitcoin puzzle scanner \u2014 AVX-512 IFMA 8-lane native engine, all 77 puzzles equally, encrypted hit export (deco + deco.muse)",
   "name": "intelliscan",
   "private": true,
   "scripts": {
@@ -13,5 +13,5 @@
     "vm:js": "node node/run.mjs --mode equal --threads 1"
   },
   "type": "module",
-  "version": "2.0.0"
+  "version": "2.1.0"
 }

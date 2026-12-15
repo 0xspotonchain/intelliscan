@@ -1,14 +1,19 @@
-# 🦞 IntelliScan v2.0.0 — hybrid Bitcoin puzzle scanner, all 77 puzzles equally
+# 🦞 IntelliScan v2.1.0 — hybrid AVX-512 IFMA Bitcoin puzzle scanner, all 77 puzzles equally
 
 Fresh modular Bitcoin puzzle scanner — built new by **deco (SpotOnChain) + deco.muse**.
 Not a BPHKS clone, not single-file HTML. **Real scanner, not a demo:**
 every candidate key is genuinely derived on secp256k1 and checked against the target
-puzzle's hash160. **v2.0.0 HYBRID (deco: "What if we combine both?"): IntelliScan
-brains + native C speed** — JS orchestrator (IntelliCycle + equal rotation) drives a
-native engine (`native/`, Jacobian incremental addition, Montgomery batch inversion
-1024/batch, SHA-NI SHA-256 + RIPEMD-160), measured **189,996 keys/s/thread under
-heavy VM load = 7.2× the JS engine** (~265k lighter load; NFSW reference ~680k/thread).
-Hybrid is now THE VM runner (deco approved swap 2026-12-15). **Sandbox VM only
+puzzle's hash160. **v2.1.0 AVX-512 IFMA (deco approved): IntelliScan brains + 8-lane native
+speed** — JS orchestrator (IntelliCycle + equal rotation) drives a native engine
+(`native/`) whose field arithmetic runs 8 candidate chains in parallel in
+5×52-bit limbs via AVX-512 IFMA (`_mm512_madd52lo/hi_epu64`, runtime CPUID
+check, scalar fallback, `INTELLISCAN_NO_IFMA=1` forces scalar), Jacobian
+incremental addition, Montgomery batch inversion 4096/batch, SHA-NI SHA-256 +
+RIPEMD-160. Measured **374,307 keys/s/thread under live VM load** (20 s,
+7,602,176 keys; scalar path same load 242,265 keys/s = **1.55×**; live after swap
+550,688 keys/s averaged over first 63 s / 34,865,152 keys at lower load;
+NFSW reference ~680k/thread, ~1.36M total). Hybrid is THE VM runner (deco approved
+swaps 2026-12-15). **Sandbox VM only
 (deco rule): the hybrid native VM runner is the primary/only runtime — do NOT run
 this scanner on phone, device, or cloud browser. Browser UI/JS engine in this repo
 are source/docs/reference only.** **Targets ALL 77 unsolved puzzles EQUALLY** — deco's rule:
@@ -19,7 +24,7 @@ so keys scanned per puzzle per completed cycle are exactly equal. IntelliCycle
 strategy rotation happens inside each segment. Single-puzzle mode still available.
 
 ## ⚠️ Honest odds / DYOR
-Puzzle 71's range holds 2^70 keys. Measured hybrid speed is ~190,000 keys/s per thread under load —
+Puzzle 71's range holds 2^70 keys. Measured hybrid IFMA speed is ~374,000 keys/s per thread under load —
 real, but a hit remains astronomically unlikely. Lottery ticket, know the odds, never
 spend real money on it, DYOR.
 Private keys are **never** shown, logged, posted, or stored plaintext: UI/logs show
@@ -48,13 +53,15 @@ passphrase; wrong passphrase fails GCM authentication. Lose the passphrase = los
    INTELLISCAN_DB persists counts/settings only — never keys.
 
 ## Benchmark (honest)
-Hybrid native, 1 thread, VM 4 vCPU AMD EPYC, NFSW + JS runner also running
-(loadavg ~6.8): **3,932,160 keys / 20 s = 189,996 keys/s** vs JS BigInt 26,342 keys/s
-same load (**7.2×**); lighter-load references: native ~265,000 keys/s single segment,
-JS **38,502 keys/s** (`node test/benchmark.mjs 10`, 385,024 keys/10 s). NFSW reference
-~1.36 Mkeys/s total 2 threads (~680k/thread) — hybrid still ~3.6× slower per thread,
-no fake claims. `node native/orchestrator.mjs --benchmark --seconds 20 --threads 1`.
-Further speed path: 5×52-bit limbs / AVX-512 IFMA, re-verified vs JS reference.
+Hybrid IFMA native, 1 thread, VM 4 vCPU AMD EPYC 9D25 (avx512ifma), NFSW +
+live IntelliScan runner also running (loadavg ~2-4.7, contention):
+**7,602,176 keys / 20.3 s = 374,307 keys/s** vs scalar native path same
+conditions **242,265 keys/s** (**1.55×**) and v2.0.0 binary 191,123 keys/s.
+Earlier v2.0.0: 189,996 keys/s under heavier load (7.2× JS BigInt 26,342).
+NFSW reference ~1.36 Mkeys/s total 2 threads (~680k/thread) — IFMA hybrid is
+still ~1.8× slower per thread, no fake claims; scalar hash160 is now a
+larger share of the remaining cost. `node native/orchestrator.mjs --benchmark
+--seconds 20 --threads 1`.
 
 ## Architecture (modular, sub-1MB)
 ```
@@ -80,9 +87,11 @@ node/worker-thread.mjs  Node scanner thread (same engine)
 node/ensure-intelliscan.sh  guard: revive if dead, NEVER restart after HIT, 1 thread
 test/run-tests.mjs  Node test runner + XSS guard + encrypted-export tests
 test/benchmark.mjs  worker-equivalent benchmark (puzzle 71, counts only)
-native/intelliscan-native.c  Hybrid native C engine v2.0.0 (secp256k1 + hash160)
+native/intelliscan-native.c  Hybrid native C engine v2.1.0 (AVX-512 IFMA 8-lane
+                             5x52-bit field + scalar fallback, secp256k1 + hash160)
 native/orchestrator.mjs     Hybrid brains: IntelliCycle + equal rotation, status
-native/test-hybrid.mjs      17 hybrid tests (native==JS, synthetic finds, equal)
+native/test-hybrid.mjs      26 hybrid tests (native/IFMA==JS, synthetic finds,
+                             lane/batch boundaries, fallback, equal)
 native/Makefile             make -C native (clang -O3 -march=native; SCALAR=1 portable)
 native/ensure-hybrid.sh     guard: revive hybrid, NEVER restart after HIT
 native/README.md            hybrid architecture/security/benchmark detail
@@ -93,7 +102,7 @@ Per deco's sandbox-VM-only rule, do **not** run this scanner on phone, device, o
 cloud browser. `index.html` + `js/` are kept as source, reference engine, and
 self-test documentation only. The only runtime is the hybrid native VM runner below.
 
-## Run on VM (hybrid native, non-stop) — v2.0.0 live
+## Run on VM (hybrid IFMA native, non-stop) — v2.1.0 live
 1. `make -C native` — build native engine (rebuild per machine, `-march=native`;
    `make -C native SCALAR=1` if no libcrypto headers)
 2. `node native/orchestrator.mjs --threads 1` — all 77 puzzles equally, native speed
@@ -121,10 +130,12 @@ strategies, worker seed partitioning, **equal rotation** (full cycle visits all 
 exactly once in order, exactly equal segments/keys per puzzle over 2 cycles, same
 segment length + in-range for every puzzle), no-innerHTML guard.
 `node test/benchmark.mjs 10` — real keys/s on puzzle 71 (counts only, no keys printed).
-`node native/test-hybrid.mjs` — **17 hybrid checks**: PING, native hash160 == JS reference
-(6 keys), synthetic finds incl. batch boundaries 1023/1024/2047, no false positive on
-262,144 segment, bad-args rejected, orchestrator all-77 equal (every puzzle exactly
-4,096 scanned in test cycle).
+`node native/test-hybrid.mjs` — **26 hybrid checks**: PING engine report, native
+hash160 == JS reference (6 keys), **HASH160V IFMA 8-lane == JS reference**,
+synthetic finds incl. lane/batch boundaries 0/7/8/1023/1024/2047/4095/4096 and
+odd-length tail, no false positive on 262,144 segment, scalar fallback
+(`INTELLISCAN_NO_IFMA=1`) planted find, bad-args rejected, orchestrator all-77
+equal (every puzzle exactly 4,096 scanned in test cycle).
 
 ## Credits
 - Built with [Muse](https://muse.ai) — deco.muse
@@ -134,6 +145,10 @@ segment length + in-range for every puzzle), no-innerHTML guard.
 - Puzzle target data: VM NFSW scanner targets list
 
 ## Changelog
+v2.1.0 — AVX-512 IFMA engine: 8-lane 5x52-bit field (_mm512_madd52lo/hi),
+runtime CPUID + scalar fallback, segment split into 8 stride-8 chains (same
+candidate set/hit semantics), batch inversion 4096/batch, 374,307 keys/s/thread
+under live load (1.55x scalar), 26 hybrid + 29 JS tests PASS, sandbox VM only
 v2.0.0 — HYBRID live: native C engine + JS orchestrator brains, 189,996 keys/s/thread
 under load (7.2× JS), all 77 puzzles equally, guard + 15-min watchdog, deco approved
 swap JS → hybrid on VM, NFSW untouched, 17 hybrid + 29 JS tests PASS
