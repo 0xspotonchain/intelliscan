@@ -5,6 +5,7 @@ import {sha256,ripemd160,hash160,hex,utf8,addressFromPriv,pubkeyCompressed,hash1
 import {PUZZLES,rangeFor} from './puzzles.js';
 import {IntelliCycle,STRATEGIES} from './intelliscycle.js';
 import {SegmentScanner,Hash160Fast,scalarMultG,toAffine} from './engine.js';
+import {EqualPuzzleRotation,EQUAL_SEGMENT_LENGTH} from './equal-rotation.js';
 export function runSelfTests(){
   const t=[];const check=(name,ok)=>t.push({name,ok:!!ok});
   check('sha256("abc")',hex(sha256(utf8('abc')))==='ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
@@ -66,5 +67,27 @@ export function runSelfTests(){
   const a=new IntelliCycle('deco-0').nextSegment(r.span);
   const b=new IntelliCycle('deco-1').nextSegment(r.span);
   check('worker seed partitioning (different segments)',a.baseOffset!==b.baseOffset||a.stride!==b.stride);
+  // --- v1.3.0 equal rotation: all 77 puzzles EQUALLY, no weighting ---
+  const rot=new EqualPuzzleRotation();
+  const firstCycle=[];for(let i=0;i<77;i++)firstCycle.push(rot.next());
+  check('equal rotation: full cycle visits all 77 puzzles exactly once, in order',
+    firstCycle.every((a,i)=>a.bits===PUZZLES[i].bits&&a.indexInCycle===i&&a.cycle===1));
+  check('equal rotation: exactly equal segments + keys per puzzle after 1 cycle',
+    PUZZLES.every(p=>rot.segmentsByPuzzle[p.bits]===1&&
+      rot.keysByPuzzle[p.bits]===EQUAL_SEGMENT_LENGTH)&&
+    rot.completedCycles===1&&rot.cycle===2);
+  const secondCycle=[];for(let i=0;i<77;i++)secondCycle.push(rot.next());
+  check('equal rotation: 2nd cycle repeats equally (2 segments/puzzle, cycle 3 next)',
+    secondCycle.every((a,i)=>a.bits===PUZZLES[i].bits&&a.cycle===2)&&
+    PUZZLES.every(p=>rot.segmentsByPuzzle[p.bits]===2&&
+      rot.keysByPuzzle[p.bits]===2*EQUAL_SEGMENT_LENGTH)&&rot.completedCycles===2);
+  // Every puzzle's equal segment (same length, IntelliCycle strategy) in-range.
+  const ec=new IntelliCycle('equal-test');let eqOk=true;
+  for(const p of PUZZLES){ec.rotate();
+    const seg=ec.nextSegment(rangeFor(p.bits).span,EQUAL_SEGMENT_LENGTH);
+    if(seg.length!==EQUAL_SEGMENT_LENGTH)eqOk=false;
+    if(seg.baseOffset<0n||seg.baseOffset+BigInt(seg.length-1)*seg.stride>=rangeFor(p.bits).span)eqOk=false;
+    if((seg.stride&1n)!==1n)eqOk=false;}
+  check('equal rotation: same segment length + in-range for all 77 puzzles',eqOk);
   return {pass:t.every(x=>x.ok),results:t};
 }

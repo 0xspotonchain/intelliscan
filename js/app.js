@@ -1,4 +1,4 @@
-// IntelliScan app 🦞 v1.2.0 real scanner UI. XSS-safe: dynamic data via textContent only.
+// IntelliScan app 🦞 v1.3.0 real scanner UI — 'All 77 equal' round-robin, no weighting. XSS-safe: dynamic data via textContent only.
 import {detectCapabilities,recommendedWorkers} from './capability.js';
 import {PUZZLES,rangeFor} from './puzzles.js';
 import {loadDb,saveDb} from './db.js';
@@ -10,12 +10,20 @@ for(const[k,v]of Object.entries(caps)){
 }
 const li=document.createElement('li');
 li.textContent=`recommended workers: ${recommendedWorkers(caps)}`;$('caps').append(li);
+const allOpt=document.createElement('option');allOpt.value='all';
+allOpt.textContent='All 77 equal — round-robin puzzles 71–160, no weighting';
+$('puzzle').append(allOpt);
 for(const p of PUZZLES){
   const o=document.createElement('option');o.value=p.bits;
   o.textContent=`Puzzle ${p.bits} — ${p.address}`;$('puzzle').append(o);
 }
 $('puzzle').value=db.settings.puzzleBits;
 function showTarget(){
+  if($('puzzle').value==='all'){
+    $('targetInfo').textContent='77 unsolved targets (71–160) · EQUALLY: one full '+
+      '262,144-key segment per puzzle per cycle = 20,185,088 keys/cycle · no weighting';
+    db.settings.puzzleBits='all';saveDb(db);return;
+  }
   const bits=Number($('puzzle').value),p=PUZZLES.find(x=>x.bits===bits),r=rangeFor(bits);
   $('targetInfo').textContent=`${p.address} · range [2^${bits-1}, 2^${bits}-1] · span ${r.span.toString()} keys`;
   db.settings.puzzleBits=bits;saveDb(db);
@@ -31,9 +39,18 @@ function render(){
   for(const[id,w]of [...perWorker.entries()].sort((a,b)=>a[0]-b[0])){
     scanned+=w.scanned;kps+=w.keysPerSec;
     const el=document.createElement('li');
-    el.textContent=`worker ${id}: ${w.keysPerSec.toLocaleString()} keys/s · ${w.scanned.toLocaleString()} scanned · ${w.strategy} · segment ${w.segments}`;
+    el.textContent=`worker ${id}: ${w.keysPerSec.toLocaleString()} keys/s · ${w.scanned.toLocaleString()} scanned · ${w.strategy} · segment ${w.segments}`+(w.mode==='equal'?` · puzzle ${w.bits} · cycle ${w.cycle}`:'');
     $('workers').append(el);
   }
+  const eq=[...perWorker.values()].find(w=>w.mode==='equal');
+  if(eq){
+    $('rotation').textContent=`All 77 equal · cycle ${eq.cycle} · completed cycles `+
+      `${eq.completedCycles} · now puzzle ${eq.bits} · segment ${eq.segmentLength.toLocaleString()} keys/puzzle`;
+    const agg={};
+    for(const w of perWorker.values())
+      for(const[k,v]of Object.entries(w.perPuzzleScanned||{}))agg[k]=(agg[k]||0)+v;
+    $('perPuzzle').textContent=PUZZLES.map(p=>`${p.bits}:${(agg[p.bits]||0).toLocaleString()}`).join(' · ');
+  }else{$('rotation').textContent='';$('perPuzzle').textContent='';}
   $('keys').textContent=scanned.toLocaleString();
   $('kps').textContent=kps.toLocaleString();
   $('bar').value=(scanned%100000)/1000;
@@ -52,10 +69,11 @@ function stopAll(status){
   $('status').textContent=status;setButtons();render();
 }
 $('start').addEventListener('click',()=>{
-  const n=recommendedWorkers(caps)||1,bits=Number($('puzzle').value);
+  const n=recommendedWorkers(caps)||1;
+  const equal=$('puzzle').value==='all',bits=equal?71:Number($('puzzle').value);
   perWorker=new Map();dbKeysAtStart=db.stats.totalKeys;db.stats.sessions++;saveDb(db);
   state='running';startedAt=Date.now();$('hit').textContent='';
-  $('status').textContent='running — puzzle '+bits;setButtons();
+  $('status').textContent=equal?'running — all 77 equal':'running — puzzle '+bits;setButtons();
   elapsedTimer=setInterval(()=>{$('elapsed').textContent=fmtElapsed(Date.now()-startedAt);},500);
   for(let i=0;i<n;i++){
     const w=new Worker('js/worker.js',{type:'module'});workers.push(w);
@@ -64,7 +82,9 @@ $('start').addEventListener('click',()=>{
       const m=e.data;
       if(m.type==='progress'){
         perWorker.set(m.workerId,{scanned:m.scanned,keysPerSec:m.keysPerSec,
-          strategy:m.strategy,segments:m.segments,elapsedMs:m.elapsedMs});
+          strategy:m.strategy,segments:m.segments,elapsedMs:m.elapsedMs,
+          mode:m.mode,bits:m.bits,cycle:m.cycle,completedCycles:m.completedCycles,
+          segmentLength:m.segmentLength,perPuzzleScanned:m.perPuzzleScanned});
         $('strategy').textContent=m.strategy;
         $('elapsed').textContent=fmtElapsed(m.elapsedMs);
         db.lastStrategy=m.strategy;render();
@@ -90,7 +110,7 @@ $('start').addEventListener('click',()=>{
       }
       if(m.type==='export-error')$('hit').textContent='Export failed: '+m.error;
     };
-    w.postMessage({type:'start',bits,workerId:i,seed:'deco-'+i,rotateSeconds:db.settings.rotateSeconds});
+    w.postMessage({type:'start',mode:equal?'equal':'single',bits,workerId:i,seed:'deco-'+i,rotateSeconds:db.settings.rotateSeconds});
   }
   render();
 });
@@ -101,7 +121,7 @@ $('pause').addEventListener('click',()=>{
 });
 $('resume').addEventListener('click',()=>{
   workers.forEach(w=>w.postMessage({type:'resume'}));
-  state='running';$('status').textContent='running — puzzle '+$('puzzle').value;setButtons();
+  state='running';$('status').textContent=$('puzzle').value==='all'?'running — all 77 equal':'running — puzzle '+$('puzzle').value;setButtons();
   const base=Date.now();
   elapsedTimer=setInterval(()=>{$('elapsed').textContent=fmtElapsed(
     Math.max(0,...[...perWorker.values()].map(w=>w.elapsedMs||0))+(Date.now()-base));},500);
