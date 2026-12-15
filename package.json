@@ -1,0 +1,14 @@
+{
+  "description": "IntelliScan v1.2.0 \ud83e\udd9e real modular Bitcoin puzzle scanner + encrypted hit export + Node VM runner (deco + deco.muse)",
+  "name": "intelliscan",
+  "private": true,
+  "scripts": {
+    "serve": "python3 -m http.server 8765",
+    "test": "node test/run-tests.mjs",
+    "benchmark": "node test/benchmark.mjs 10",
+    "vm": "node node/run.mjs --puzzle 71 --threads 1",
+    "vm:60s": "node node/run.mjs --puzzle 71 --threads 1 --seconds 60"
+  },
+  "type": "module",
+  "version": "1.2.0"
+}

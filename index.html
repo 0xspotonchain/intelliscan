@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>IntelliScan v1.2.0 🦞 real Bitcoin puzzle scanner</title><link rel="stylesheet" href="css/app.css"></head>
+<body>
+<header><h1>🦞 IntelliScan <span>v1.2.0</span></h1>
+<p>Real Bitcoin puzzle scanner · deco + deco.muse · incremental secp256k1 engine in WebWorkers</p></header>
+<main>
+<section class="card"><h2>⚠️ Honest odds</h2>
+<p>Puzzle 71 range is 2<sup>70</sup> keys. This is a <strong>real scanner</strong> — every candidate key is
+genuinely derived and hash160-checked — measured ~38,500 keys/s per thread on the VM
+(JS BigInt; your phone will differ). Even so, a hit is astronomically unlikely:
+lottery ticket, know the odds. DYOR, never spend real money on it.</p></section>
+<section class="card"><h2>🧠 Capability (auto-detected)</h2><ul id="caps"></ul></section>
+<section class="card"><h2>🎯 Target</h2>
+<label>Puzzle <select id="puzzle"></select></label>
+<p id="targetInfo" class="mono"></p>
+<div class="row"><button id="start">▶ Start</button><button id="pause" disabled>⏸ Pause</button><button id="resume" disabled>⏵ Resume</button><button id="stop" disabled>⏹ Stop</button></div>
+<p>Status: <strong id="status">idle</strong> · Elapsed: <strong id="elapsed">00:00:00</strong></p>
+<p>Strategy: <strong id="strategy">—</strong> · Scanned: <strong id="keys">0</strong> keys · Total <strong id="kps">0</strong> keys/s</p>
+<ul id="workers"></ul>
+<progress id="bar" max="100" value="0"></progress>
+<p id="hit" class="hit" role="alert"></p>
+<div id="exportBox" hidden>
+<p>🔐 <strong>Encrypted hit export.</strong> The key is held only in worker memory —
+never shown or stored. Go offline, set a strong passphrase (typed locally, never sent
+anywhere), and download the AES-256-GCM encrypted hit file. Decrypt offline only.</p>
+<label>Passphrase <input id="hitPass" type="password" autocomplete="new-password" minlength="8"></label>
+<button id="exportHit">⬇ Download encrypted hit file</button>
+</div></section>
+<section class="card"><h2>✅ Self-tests</h2><button id="runTests">Run self-tests</button><ul id="tests"></ul>
+<p>Includes a synthetic-find proof: the engine locates a planted public test-vector key in a segment.</p></section>
+<section class="card"><h2>📜 Changelog</h2>
+<p>v1.2.0 — recoverable encrypted hit export (AES-256-GCM + PBKDF2, key in worker memory only, puzzle number only in UI) + Node VM runner (worker_threads, supervised)<br>
+v1.1.0 — REAL engine: Jacobian incremental point addition per strategy segment,
+Montgomery batch inversion, specialized hash160 vs target, pause/resume, per-worker keys/s,
+synthetic-find proof<br>
+v1.0.0 — modular IntelliScan: capability auto-detect, IntelliCycle rotation, INTELLISCAN_DB, self-tests<br>
+— 🦞 deco.muse · 🔬 deco · 2026-12-15</p></section>
+</main>
+<footer>Built with <a href="https://muse.ai">Muse</a> · SpotOnChain 🦞 · credits in README</footer>
+<script type="module" src="js/app.js"></script>
+</body></html>
