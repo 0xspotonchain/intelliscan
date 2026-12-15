@@ -36,4 +36,4 @@ try{
   if(!keyOk)expOk=false;
 }catch(e){console.log('FAIL encrypted hit export: '+e.message);expOk=false;}
 if(!expOk)process.exit(1);
-console.log('ALL PASS incl. v1.2.0 encrypted hit export 🦞');
+console.log('ALL PASS incl. v1.2.0 encrypted hit export + v1.3.0 all-77-equal rotation 🦞');
