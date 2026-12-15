@@ -1,9 +1,9 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>IntelliScan v1.2.0 🦞 real Bitcoin puzzle scanner</title><link rel="stylesheet" href="css/app.css"></head>
+<title>IntelliScan v1.3.0 🦞 real Bitcoin puzzle scanner</title><link rel="stylesheet" href="css/app.css"></head>
 <body>
-<header><h1>🦞 IntelliScan <span>v1.2.0</span></h1>
+<header><h1>🦞 IntelliScan <span>v1.3.0</span></h1>
 <p>Real Bitcoin puzzle scanner · deco + deco.muse · incremental secp256k1 engine in WebWorkers</p></header>
 <main>
 <section class="card"><h2>⚠️ Honest odds</h2>
@@ -19,6 +19,8 @@ lottery ticket, know the odds. DYOR, never spend real money on it.</p></section>
 <p>Status: <strong id="status">idle</strong> · Elapsed: <strong id="elapsed">00:00:00</strong></p>
 <p>Strategy: <strong id="strategy">—</strong> · Scanned: <strong id="keys">0</strong> keys · Total <strong id="kps">0</strong> keys/s</p>
 <ul id="workers"></ul>
+<p id="rotation"></p>
+<p id="perPuzzle" class="mono"></p>
 <progress id="bar" max="100" value="0"></progress>
 <p id="hit" class="hit" role="alert"></p>
 <div id="exportBox" hidden>
@@ -31,7 +33,10 @@ anywhere), and download the AES-256-GCM encrypted hit file. Decrypt offline only
 <section class="card"><h2>✅ Self-tests</h2><button id="runTests">Run self-tests</button><ul id="tests"></ul>
 <p>Includes a synthetic-find proof: the engine locates a planted public test-vector key in a segment.</p></section>
 <section class="card"><h2>📜 Changelog</h2>
-<p>v1.2.0 — recoverable encrypted hit export (AES-256-GCM + PBKDF2, key in worker memory only, puzzle number only in UI) + Node VM runner (worker_threads, supervised)<br>
+<p>v1.3.0 — All 77 equal: every unsolved puzzle 71–160 gets exactly one full
+262,144-key segment per cycle, round-robin, NO weighting (browser + VM runner;
+status shows current puzzle, cycle, per-puzzle counts)<br>
+v1.2.0 — recoverable encrypted hit export (AES-256-GCM + PBKDF2, key in worker memory only, puzzle number only in UI) + Node VM runner (worker_threads, supervised)<br>
 v1.1.0 — REAL engine: Jacobian incremental point addition per strategy segment,
 Montgomery batch inversion, specialized hash160 vs target, pause/resume, per-worker keys/s,
 synthetic-find proof<br>
